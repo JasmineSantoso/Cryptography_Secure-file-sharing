@@ -1,0 +1,2 @@
+Dokumen uji coba untuk Secure File Sharing System.
+File ini digunakan untuk menguji enkripsi AES-256-GCM, pertukaran kunci RSA-2048 OAEP, dan tanda tangan digital SHA256withRSA.
