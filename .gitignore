@@ -1,0 +1,15 @@
+# Compiled Java classes & build outputs
+out/
+*.class
+*.jar
+
+# Private keys & sensitive test outputs (JANGAN UPLOAD KE GITHUB)
+*.pem
+*.key
+*.sfs
+.env
+
+# IDE files
+.idea/
+.vscode/
+*.iml

@@ -15,6 +15,10 @@ import java.io.DataOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -33,6 +37,8 @@ public class SecureFileService {
     private static final int AES_KEY_SIZE = 256;
     private static final int GCM_IV_LENGTH = 12;   // 96-bit nonce
     private static final int GCM_TAG_LENGTH = 128; // 128-bit authentication tag
+    private static final int GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH / 8;
+    private static final int MAX_FILE_NAME_LENGTH = 1024;
     private static final int BUFFER_SIZE = 64 * 1024; // 64 KB buffer
 
     private static final OAEPParameterSpec OAEP_SPEC = new OAEPParameterSpec(
@@ -58,18 +64,28 @@ public class SecureFileService {
             PrivateKey senderPrivateKey,
             IntConsumer progressCallback
     ) throws Exception {
+        if (inputFile == null || outputSfsFile == null || recipientPublicKey == null || senderPrivateKey == null) {
+            throw new IllegalArgumentException("Input, output, dan kedua kunci wajib tersedia.");
+        }
+        Path normalizedInput = inputFile.toAbsolutePath().normalize();
+        Path normalizedOutput = outputSfsFile.toAbsolutePath().normalize();
+        if (normalizedInput.equals(normalizedOutput)
+                || (Files.exists(outputSfsFile) && Files.isSameFile(inputFile, outputSfsFile))) {
+            throw new SecurityException("File output enkripsi tidak boleh sama dengan file sumber.");
+        }
+        byte[] fileNameBytes = encodeAndValidateFileName(inputFile.getFileName().toString());
         if (outputSfsFile.getParent() != null) {
             Files.createDirectories(outputSfsFile.getParent());
         }
 
-        // 1. Hitung SHA-256 & Digital Signature dari file asli
+        // hitung SHA-256 dan digital signature dari file asli
         byte[] fileHash = computeSha256(inputFile);
         Signature signer = Signature.getInstance("SHA256withRSA");
         signer.initSign(senderPrivateKey);
         signer.update(fileHash);
         byte[] signatureBytes = signer.sign();
 
-        // 2. Generate AES-256 Session Key & 96-bit Random IV
+        // generate AES-256 session key dan 96-bit Random IV
         KeyGenerator aesKeyGen = KeyGenerator.getInstance("AES");
         aesKeyGen.init(AES_KEY_SIZE, new SecureRandom());
         SecretKey aesKey = aesKeyGen.generateKey();
@@ -77,13 +93,12 @@ public class SecureFileService {
         byte[] iv = new byte[GCM_IV_LENGTH];
         new SecureRandom().nextBytes(iv);
 
-        // 3. Enkripsi AES Key menggunakan RSA-OAEP (Public Key Penerima)
+        // enkripsi AES Key menggunakan RSA-OAEP (public key penerima)
         Cipher rsaCipher = Cipher.getInstance("RSA/ECB/OAEPPadding");
         rsaCipher.init(Cipher.ENCRYPT_MODE, recipientPublicKey, OAEP_SPEC);
         byte[] encryptedAesKey = rsaCipher.doFinal(aesKey.getEncoded());
 
-        // 4. Susun Header & AAD (Authenticated Associated Data)
-        byte[] fileNameBytes = inputFile.getFileName().toString().getBytes(StandardCharsets.UTF_8);
+        // susun Header & AAD (Authenticated Associated Data)
         ByteArrayOutputStream headerStream = new ByteArrayOutputStream();
         DataOutputStream headerOut = new DataOutputStream(headerStream);
         headerOut.write(MAGIC);
@@ -98,7 +113,7 @@ public class SecureFileService {
         headerOut.write(fileHash); // 32 bytes
         byte[] headerBytes = headerStream.toByteArray();
 
-        // 5. Enkripsi File dengan AES-256-GCM + AAD
+        // enkripsi File dengan AES-256-GCM + AAD
         Cipher aesCipher = Cipher.getInstance("AES/GCM/NoPadding");
         aesCipher.init(Cipher.ENCRYPT_MODE, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
         aesCipher.updateAAD(headerBytes);
@@ -121,7 +136,7 @@ public class SecureFileService {
                     progressCallback.accept((int) ((processed * 100) / totalBytes));
                 }
             }
-            byte[] finalBlock = aesCipher.doFinal(); // Sisa ciphertext + 16-byte GCM Auth Tag
+            byte[] finalBlock = aesCipher.doFinal(); // sisa ciphertext + 16-byte GCM Auth Tag
             if (finalBlock != null) {
                 out.write(finalBlock);
             }
@@ -137,11 +152,23 @@ public class SecureFileService {
             PublicKey senderPublicKey,
             IntConsumer progressCallback
     ) throws Exception {
+        if (inputSfsFile == null || outputDirectory == null || recipientPrivateKey == null) {
+            throw new IllegalArgumentException("Paket, folder output, dan private key penerima wajib tersedia.");
+        }
+        if (senderPublicKey == null) {
+            throw new SecurityException("Public key pengirim wajib tersedia untuk verifikasi tanda tangan.");
+        }
         Files.createDirectories(outputDirectory);
         long totalFileSize = Files.size(inputSfsFile);
+        long minimumPackageSize = 4L + 4 + 1 + 4 + 1 + 4 + GCM_IV_LENGTH + 4 + 1 + 32 + GCM_TAG_LENGTH_BYTES;
+        if (totalFileSize < minimumPackageSize) {
+            throw new SecurityException("Paket .sfs terlalu kecil atau terpotong.");
+        }
+
+        Path outputRoot = outputDirectory.toAbsolutePath().normalize().toRealPath();
 
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(inputSfsFile)))) {
-            // 1. Baca & Validasi Header
+            // baca dan validasi header
             byte[] magic = new byte[4];
             in.readFully(magic);
             if (!Arrays.equals(magic, MAGIC)) {
@@ -149,30 +176,29 @@ public class SecureFileService {
             }
 
             int fileNameLen = in.readInt();
-            if (fileNameLen <= 0 || fileNameLen > 1024) {
+            if (fileNameLen <= 0 || fileNameLen > MAX_FILE_NAME_LENGTH || fileNameLen > totalFileSize) {
                 throw new SecurityException("Panjang nama file pada header tidak valid.");
             }
             byte[] fileNameBytes = new byte[fileNameLen];
             in.readFully(fileNameBytes);
-            String originalFileName = Path.of(new String(fileNameBytes, StandardCharsets.UTF_8))
-                    .getFileName().toString(); // Mencegah path traversal
+            String originalFileName = decodeAndValidateFileName(fileNameBytes);
 
             int encKeyLen = in.readInt();
-            if (encKeyLen <= 0 || encKeyLen > 1024) {
+            if (encKeyLen <= 0 || encKeyLen > 1024 || encKeyLen > in.available()) {
                 throw new SecurityException("Panjang kunci terenkripsi tidak valid.");
             }
             byte[] encryptedAesKey = new byte[encKeyLen];
             in.readFully(encryptedAesKey);
 
             int ivLen = in.readInt();
-            if (ivLen != GCM_IV_LENGTH) {
+            if (ivLen != GCM_IV_LENGTH || ivLen > in.available()) {
                 throw new SecurityException("Panjang IV/nonce tidak valid.");
             }
             byte[] iv = new byte[ivLen];
             in.readFully(iv);
 
             int sigLen = in.readInt();
-            if (sigLen <= 0 || sigLen > 1024) {
+            if (sigLen <= 0 || sigLen > 1024 || sigLen > in.available()) {
                 throw new SecurityException("Panjang tanda tangan digital tidak valid.");
             }
             byte[] signatureBytes = new byte[sigLen];
@@ -181,7 +207,7 @@ public class SecureFileService {
             byte[] expectedHash = new byte[32];
             in.readFully(expectedHash);
 
-            // Rekonstruksi AAD untuk verifikasi integritas header
+            // rekonstruksi AAD untuk verifikasi integritas header
             ByteArrayOutputStream headerStream = new ByteArrayOutputStream();
             DataOutputStream headerOut = new DataOutputStream(headerStream);
             headerOut.write(magic);
@@ -195,72 +221,136 @@ public class SecureFileService {
             headerOut.write(signatureBytes);
             headerOut.write(expectedHash);
             byte[] headerBytes = headerStream.toByteArray();
+            long ciphertextSize = totalFileSize - headerBytes.length;
+            if (ciphertextSize < GCM_TAG_LENGTH_BYTES || ciphertextSize != in.available()) {
+                throw new SecurityException("Panjang ciphertext pada paket .sfs tidak valid atau paket terpotong.");
+            }
 
-            // 2. Dekripsi AES Session Key dengan RSA-OAEP (Private Key Penerima)
+            // dekripsi AES Session Key dengan RSA-OAEP (Private Key Penerima)
             Cipher rsaCipher = Cipher.getInstance("RSA/ECB/OAEPPadding");
             rsaCipher.init(Cipher.DECRYPT_MODE, recipientPrivateKey, OAEP_SPEC);
             byte[] aesKeyBytes = rsaCipher.doFinal(encryptedAesKey);
+            if (aesKeyBytes.length != AES_KEY_SIZE / 8) {
+                Arrays.fill(aesKeyBytes, (byte) 0);
+                throw new SecurityException("Panjang kunci AES hasil RSA tidak valid.");
+            }
             SecretKey aesKey = new SecretKeySpec(aesKeyBytes, "AES");
+            Arrays.fill(aesKeyBytes, (byte) 0);
 
-            // 3. Dekripsi Ciphertext ke File Sementara (Temporary File)
+            // dekripsi ciphertext ke file sementara 
             Cipher aesCipher = Cipher.getInstance("AES/GCM/NoPadding");
             aesCipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
             aesCipher.updateAAD(headerBytes);
 
-            Path tempFile = Files.createTempFile(outputDirectory, "sfs_tmp_", ".part");
+            Path tempFile = Files.createTempFile(outputRoot, "sfs_tmp_", ".part");
             MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-            long ciphertextSize = totalFileSize - headerBytes.length;
             long processed = 0;
 
-            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(tempFile))) {
-                byte[] buffer = new byte[BUFFER_SIZE];
-                int bytesRead;
-                while ((bytesRead = in.read(buffer)) != -1) {
-                    byte[] plainChunk = aesCipher.update(buffer, 0, bytesRead);
-                    if (plainChunk != null) {
-                        out.write(plainChunk);
-                        sha256.update(plainChunk);
+            boolean moved = false;
+            try {
+                try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(tempFile))) {
+                    byte[] buffer = new byte[BUFFER_SIZE];
+                    int bytesRead;
+                    while ((bytesRead = in.read(buffer)) != -1) {
+                        byte[] plainChunk = aesCipher.update(buffer, 0, bytesRead);
+                        if (plainChunk != null) {
+                            out.write(plainChunk);
+                            sha256.update(plainChunk);
+                            Arrays.fill(plainChunk, (byte) 0);
+                        }
+                        processed += bytesRead;
+                        if (progressCallback != null && ciphertextSize > 0) {
+                            progressCallback.accept((int) Math.min(100, (processed * 100) / ciphertextSize));
+                        }
                     }
-                    processed += bytesRead;
-                    if (progressCallback != null && ciphertextSize > 0) {
-                        progressCallback.accept((int) Math.min(100, (processed * 100) / ciphertextSize));
+                    byte[] finalPlain = aesCipher.doFinal();
+                    if (finalPlain != null) {
+                        out.write(finalPlain);
+                        sha256.update(finalPlain);
+                        Arrays.fill(finalPlain, (byte) 0);
                     }
                 }
-                // Verifikasi GCM Authentication Tag (melempar AEADBadTagException jika dimodifikasi)
-                byte[] finalPlain = aesCipher.doFinal();
-                if (finalPlain != null) {
-                    out.write(finalPlain);
-                    sha256.update(finalPlain);
+
+                byte[] actualHash = sha256.digest();
+                if (!MessageDigest.isEqual(expectedHash, actualHash)) {
+                    throw new SecurityException("Verifikasi hash SHA-256 gagal!");
                 }
-            } catch (Exception ex) {
-                Files.deleteIfExists(tempFile);
-                throw ex;
-            }
 
-            // 4. Verifikasi SHA-256 & Digital Signature Pengirim
-            byte[] actualHash = sha256.digest();
-            if (!Arrays.equals(expectedHash, actualHash)) {
-                Files.deleteIfExists(tempFile);
-                throw new SecurityException("Verifikasi hash SHA-256 gagal!");
-            }
-
-            boolean sigValid = false;
-            if (senderPublicKey != null) {
                 Signature verifier = Signature.getInstance("SHA256withRSA");
                 verifier.initVerify(senderPublicKey);
                 verifier.update(actualHash);
-                sigValid = verifier.verify(signatureBytes);
+                boolean sigValid = verifier.verify(signatureBytes);
                 if (!sigValid) {
-                    Files.deleteIfExists(tempFile);
                     throw new SecurityException("Verifikasi tanda tangan digital pengirim GAGAL!");
                 }
-            }
 
-            // 5. Pindahkan file sementara ke file output final
             Path finalOutput = outputDirectory.resolve(originalFileName);
-            Files.move(tempFile, finalOutput, StandardCopyOption.REPLACE_EXISTING);
+            Path normalizedFinalOutput = finalOutput.toAbsolutePath().normalize();
+            if (!normalizedFinalOutput.startsWith(outputRoot)) {
+                throw new SecurityException("Path hasil dekripsi berada di luar folder output.");
+            }
+            Files.move(tempFile, normalizedFinalOutput, StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
 
-            return new DecryptResult(finalOutput, bytesToHex(actualHash), sigValid);
+            return new DecryptResult(normalizedFinalOutput, bytesToHex(actualHash), true);
+            } finally {
+                if (!moved) Files.deleteIfExists(tempFile);
+            }
+        }
+    }
+
+    private static String decodeAndValidateFileName(byte[] bytes) {
+        try {
+            String name = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+            validateFileName(name);
+            return name;
+        } catch (CharacterCodingException ex) {
+            throw new SecurityException("Nama file pada header bukan UTF-8 yang valid.", ex);
+        }
+    }
+
+    private static byte[] encodeAndValidateFileName(String name) {
+        validateFileName(name);
+        try {
+            ByteBuffer encoded = StandardCharsets.UTF_8.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .encode(CharBuffer.wrap(name));
+            if (encoded.remaining() > MAX_FILE_NAME_LENGTH) {
+                throw new SecurityException("Nama file terlalu panjang setelah encoding UTF-8.");
+            }
+            byte[] bytes = new byte[encoded.remaining()];
+            encoded.get(bytes);
+            return bytes;
+        } catch (CharacterCodingException ex) {
+            throw new SecurityException("Nama file tidak dapat dienkode sebagai UTF-8.", ex);
+        }
+    }
+
+    private static void validateFileName(String name) {
+        if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")
+                || name.length() > MAX_FILE_NAME_LENGTH
+                || name.endsWith(".") || name.endsWith(" ")) {
+            throw new SecurityException("Nama file tidak valid.");
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c == '/' || c == '\\' || c == ':' || c == '<' || c == '>' || c == '"'
+                    || c == '|' || c == '?' || c == '*' || Character.isISOControl(c)) {
+                throw new SecurityException("Nama file mengandung karakter yang tidak diizinkan.");
+            }
+        }
+        String deviceName = name;
+        int dot = deviceName.indexOf('.');
+        if (dot >= 0) deviceName = deviceName.substring(0, dot);
+        String upperDeviceName = deviceName.toUpperCase(java.util.Locale.ROOT);
+        if (upperDeviceName.equals("CON") || upperDeviceName.equals("PRN") || upperDeviceName.equals("AUX")
+                || upperDeviceName.equals("NUL") || upperDeviceName.matches("COM[1-9]")
+                || upperDeviceName.matches("LPT[1-9]")) {
+            throw new SecurityException("Nama file menggunakan nama perangkat yang dicadangkan.");
         }
     }
 

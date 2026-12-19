@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.util.Arrays;
 
 public class MainFrame extends JFrame {
 
@@ -62,18 +63,22 @@ public class MainFrame extends JFrame {
                 showError("Nama pengguna dan folder tujuan wajib diisi.");
                 return;
             }
+            char[] password = promptNewPrivateKeyPassword();
+            if (password == null) return;
             try {
                 KeyPair kp = KeyManager.generateRSAKeyPair();
                 Path pubPath = Path.of(dir, name + "_public.pem");
-                Path privPath = Path.of(dir, name + "_private.pem");
+                Path privPath = Path.of(dir, name + "_private.sfskey");
                 KeyManager.savePublicKey(kp.getPublic(), pubPath);
-                KeyManager.savePrivateKey(kp.getPrivate(), privPath);
+                KeyManager.savePrivateKey(kp.getPrivate(), privPath, password);
                 log("Berhasil membuat kunci RSA-2048:");
                 log("  Public Key : " + pubPath);
-                log("  Private Key: " + privPath + " (JANGAN BAGIKAN!)");
+                log("  Private Key terenkripsi: " + privPath + " (JANGAN BAGIKAN!)");
                 JOptionPane.showMessageDialog(this, "Pasangan kunci berhasil dibuat!");
             } catch (Exception ex) {
                 showError("Gagal membuat kunci: " + ex.getMessage());
+            } finally {
+                Arrays.fill(password, '\0');
             }
         });
 
@@ -103,7 +108,7 @@ public class MainFrame extends JFrame {
 
         JButton btnIn = new JButton("Pilih File");
         JButton btnPub = new JButton("Pilih .pem");
-        JButton btnPriv = new JButton("Pilih .pem");
+        JButton btnPriv = new JButton("Pilih private key");
         JButton btnOut = new JButton("Simpan Sebagai");
         JButton encryptBtn = new JButton("Enkripsi & Tandatangani (.sfs)");
 
@@ -118,25 +123,32 @@ public class MainFrame extends JFrame {
                 showError("Semua field enkripsi wajib diisi.");
                 return;
             }
+            Path senderPrivatePath = Path.of(senderPrivField.getText());
+            char[] senderPassword = requestPrivateKeyPassword(senderPrivatePath);
+            if (senderPassword == null) return;
             encryptBtn.setEnabled(false);
             progressBar.setValue(0);
 
             new SwingWorker<String, Integer>() {
                 @Override
                 protected String doInBackground() throws Exception {
-                    PublicKey recPub = KeyManager.loadPublicKey(Path.of(recipientPubField.getText()));
-                    PrivateKey sendPriv = KeyManager.loadPrivateKey(Path.of(senderPrivField.getText()));
-                    String outPath = outputSfsField.getText();
-                    if (!outPath.endsWith(".sfs")) {
-                        outPath += ".sfs";
-                    }
+                    try {
+                        PublicKey recPub = KeyManager.loadPublicKey(Path.of(recipientPubField.getText()));
+                        PrivateKey sendPriv = KeyManager.loadPrivateKey(senderPrivatePath, senderPassword);
+                        String outPath = outputSfsField.getText();
+                        if (!outPath.endsWith(".sfs")) {
+                            outPath += ".sfs";
+                        }
 
-                    return SecureFileService.encryptFile(
-                            Path.of(inputFileField.getText()),
-                            Path.of(outPath),
-                            recPub, sendPriv,
-                            this::publish
-                    );
+                        return SecureFileService.encryptFile(
+                                Path.of(inputFileField.getText()),
+                                Path.of(outPath),
+                                recPub, sendPriv,
+                                this::publish
+                        );
+                    } finally {
+                        Arrays.fill(senderPassword, '\0');
+                    }
                 }
 
                 @Override
@@ -185,7 +197,7 @@ public class MainFrame extends JFrame {
         JTextField outputDirField = new JTextField(25);
 
         JButton btnSfs = new JButton("Pilih .sfs");
-        JButton btnPriv = new JButton("Pilih .pem");
+        JButton btnPriv = new JButton("Pilih private key");
         JButton btnPub = new JButton("Pilih .pem");
         JButton btnDir = new JButton("Pilih Folder");
         JButton decryptBtn = new JButton("Dekripsi & Verifikasi");
@@ -201,13 +213,21 @@ public class MainFrame extends JFrame {
                 showError("Semua field dekripsi wajib diisi.");
                 return;
             }
+            Path recipientPrivatePath = Path.of(recipientPrivField.getText());
+            char[] recipientPassword = requestPrivateKeyPassword(recipientPrivatePath);
+            if (recipientPassword == null) return;
             decryptBtn.setEnabled(false);
             progressBar.setValue(0);
 
             new SwingWorker<SecureFileService.DecryptResult, Integer>() {
                 @Override
                 protected SecureFileService.DecryptResult doInBackground() throws Exception {
-                    PrivateKey recPriv = KeyManager.loadPrivateKey(Path.of(recipientPrivField.getText()));
+                    PrivateKey recPriv;
+                    try {
+                        recPriv = KeyManager.loadPrivateKey(recipientPrivatePath, recipientPassword);
+                    } finally {
+                        Arrays.fill(recipientPassword, '\0');
+                    }
                     PublicKey sendPub = KeyManager.loadPublicKey(Path.of(senderPubField.getText()));
                     return SecureFileService.decryptFile(
                             Path.of(sfsFileField.getText()),
@@ -276,6 +296,61 @@ public class MainFrame extends JFrame {
             File dir = chooser.getSelectedFile();
             target.setText(dir.getAbsolutePath());
         }
+    }
+
+    private char[] promptNewPrivateKeyPassword() {
+        JPasswordField passwordField = new JPasswordField(20);
+        JPasswordField confirmField = new JPasswordField(20);
+        JPanel panel = new JPanel(new GridLayout(0, 1, 4, 4));
+        panel.add(new JLabel("Password private key (minimal 12 karakter):"));
+        panel.add(passwordField);
+        panel.add(new JLabel("Ulangi password:"));
+        panel.add(confirmField);
+
+        int choice = JOptionPane.showConfirmDialog(this, panel, "Lindungi Private Key",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        char[] password = passwordField.getPassword();
+        char[] confirmation = confirmField.getPassword();
+        if (choice != JOptionPane.OK_OPTION) {
+            Arrays.fill(password, '\0');
+            Arrays.fill(confirmation, '\0');
+            return null;
+        }
+        boolean valid = password.length >= 12 && Arrays.equals(password, confirmation);
+        Arrays.fill(confirmation, '\0');
+        if (!valid) {
+            Arrays.fill(password, '\0');
+            showError("Password harus minimal 12 karakter dan kedua isian harus sama.");
+            return null;
+        }
+        return password;
+    }
+
+    private char[] requestPrivateKeyPassword(Path privateKeyPath) {
+        try {
+            if (!KeyManager.isEncryptedPrivateKey(privateKeyPath)) {
+                int choice = JOptionPane.showConfirmDialog(this,
+                        "File ini adalah private key PEM lama yang tidak dienkripsi. Lanjutkan? "
+                                + "Buat pasangan kunci baru untuk mendapatkan perlindungan password.",
+                        "Private Key Tidak Terenkripsi", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                return choice == JOptionPane.YES_OPTION ? new char[0] : null;
+            }
+        } catch (Exception ex) {
+            showError("Tidak dapat membaca file private key: " + ex.getMessage());
+            return null;
+        }
+
+        JPasswordField passwordField = new JPasswordField(20);
+        int choice = JOptionPane.showConfirmDialog(this, passwordField, "Password Private Key",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) return null;
+        char[] password = passwordField.getPassword();
+        if (password.length < 12) {
+            Arrays.fill(password, '\0');
+            showError("Password private key minimal 12 karakter.");
+            return null;
+        }
+        return password;
     }
 
     private void log(String message) {

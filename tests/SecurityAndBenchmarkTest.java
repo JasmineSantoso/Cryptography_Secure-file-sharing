@@ -10,6 +10,7 @@ import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.util.Arrays;
 
+
 public class SecurityAndBenchmarkTest {
 
     public static void main(String[] args) throws Exception {
@@ -23,13 +24,13 @@ public class SecurityAndBenchmarkTest {
         report.append("Java    : ").append(System.getProperty("java.version")).append("\n");
         report.append("CPU Core: ").append(Runtime.getRuntime().availableProcessors()).append("\n\n");
 
-        KeyPair alice = KeyManager.generateRSAKeyPair(); // Pengirim
-        KeyPair bob = KeyManager.generateRSAKeyPair();   // Penerima Sah
-        KeyPair eve = KeyManager.generateRSAKeyPair();   // Penyerang / Kunci Salah
+        KeyPair alice = KeyManager.generateRSAKeyPair(); // pengirim
+        KeyPair bob = KeyManager.generateRSAKeyPair();   // penerima 
+        KeyPair eve = KeyManager.generateRSAKeyPair();   // penyerang / kunci salah
 
         report.append("=== 1. FUNCTIONAL & SECURITY NEGATIVE TESTS ===\n");
 
-        // Siapkan file uji 100 KB
+        // file uji 100 KB
         Path sampleFile = tempDir.resolve("secret_doc.bin");
         byte[] sampleData = new byte[100 * 1024];
         new SecureRandom().nextBytes(sampleData);
@@ -70,7 +71,7 @@ public class SecurityAndBenchmarkTest {
         // Test 4: Header/AAD Tampering (ubah 1 byte pada nama file di header)
         Path tamperedHeader = tempDir.resolve("tampered_header.sfs");
         byte[] headerModBytes = Files.readAllBytes(encryptedFile);
-        headerModBytes[8] ^= 0x01; // Byte pertama nama file setelah MAGIC (4) + int len (4)
+        headerModBytes[8] ^= 0x01; // byte pertama nama file setelah MAGIC (4) + int len (4)
         Files.write(tamperedHeader, headerModBytes);
         try {
             SecureFileService.decryptFile(tamperedHeader, outDir, bob.getPrivate(), alice.getPublic(), null);
@@ -80,7 +81,7 @@ public class SecurityAndBenchmarkTest {
                   .append(e.getClass().getSimpleName()).append(")\n");
         }
 
-        // Test 5: Wrong Sender Public Key (Impersonation / Forged Signature)
+        // Test 5: Wrong sender public key 
         try {
             SecureFileService.decryptFile(encryptedFile, outDir, bob.getPrivate(), eve.getPublic(), null);
             report.append("[FAIL] Wrong Sender Public Key harusnya ditolak!\n");
@@ -89,7 +90,61 @@ public class SecurityAndBenchmarkTest {
                   .append(e.getMessage()).append(")\n");
         }
 
-        // Test 6: Performance Benchmark
+        // Test 6: Private key with password
+        Path protectedKey = tempDir.resolve("alice_private.sfskey");
+        char[] correctPassword = "password-kuat-untuk-tes".toCharArray();
+        char[] wrongPassword = "password-salah-untuk-tes".toCharArray();
+
+        try {
+            KeyManager.savePrivateKey(alice.getPrivate(), protectedKey, correctPassword);
+
+            java.security.PrivateKey loadedKey =
+                    KeyManager.loadPrivateKey(protectedKey, correctPassword);
+
+            boolean keyMatches = Arrays.equals(
+                    alice.getPrivate().getEncoded(),
+                    loadedKey.getEncoded()
+            );
+
+            report.append(keyMatches
+                    ? "[PASS] Private key berhasil dibuka dengan password benar\n"
+                    : "[FAIL] Private key yang dibuka tidak cocok\n");
+
+            boolean wrongPasswordRejected = false;
+            try {
+                KeyManager.loadPrivateKey(protectedKey, wrongPassword);
+            } catch (AEADBadTagException expected) {
+                wrongPasswordRejected = true;
+            }
+
+            report.append(wrongPasswordRejected
+                    ? "[PASS] Password private key yang salah ditolak\n"
+                    : "[FAIL] Password private key yang salah tidak ditolak\n");
+        } finally {
+            Arrays.fill(correctPassword, '\0');
+            Arrays.fill(wrongPassword, '\0');
+        }
+
+        // Test 7: Public key sender must available
+        boolean missingSenderKeyRejected = false;
+
+        try {
+            SecureFileService.decryptFile(
+                    encryptedFile,
+                    outDir,
+                    bob.getPrivate(),
+                    null,
+                    null
+            );
+        } catch (SecurityException expected) {
+            missingSenderKeyRejected = true;
+        }
+
+        report.append(missingSenderKeyRejected
+                ? "[PASS] Dekripsi tanpa public key pengirim ditolak\n"
+                : "[FAIL] Dekripsi tanpa public key pengirim tidak ditolak\n");
+
+        // Test 8: Performance benchmark
         report.append("\n=== 2. PERFORMANCE BENCHMARK (5 Repetitions) ===\n");
         int[] sizesMB = {1, 10, 50};
         int repetitions = 5;
@@ -142,4 +197,6 @@ public class SecurityAndBenchmarkTest {
         System.out.println("Laporan tes disimpan ke: results/security_test_report.txt");
         System.out.println("Hasil benchmark disimpan ke: results/benchmark_results.csv");
     }
+
+
 }

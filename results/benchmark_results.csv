@@ -1,0 +1,4 @@
+Size_MB,Avg_Encrypt_ms,Avg_Decrypt_ms,Encrypt_Throughput_MBps,Decrypt_Throughput_MBps
+1,27.35,55.67,36.57,17.96
+10,220.65,212.56,45.32,47.05
+50,162.20,222.81,308.27,224.41
