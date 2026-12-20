@@ -132,4 +132,4 @@ docs/      Additional documentation and diagrams
 
 ## AI Assistance Disclosure
 
-AI assistance (Gemini) was used as a supporting tool during the development of this project, primarily for exploring implementation approaches, refining code structure, and preparing documentation. The author independently reviewed, modified, and implemented the code, conducted testing, and validated the results to ensure the accuracy and reliability of the final implementation.
+AI assistance (Gemini & ChatGPT) was used as a supporting tool during the development of this project, primarily for exploring implementation approaches, refining code structure, and preparing documentation. The author independently reviewed, modified, and implemented the code, conducted testing, and validated the results to ensure the accuracy and reliability of the final implementation.
