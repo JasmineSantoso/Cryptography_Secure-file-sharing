@@ -106,7 +106,7 @@ The tests cover normal encryption/decryption, an incorrect recipient private key
 Run the tests in the environment you plan to report and include the actual output files. The test report records the OS, architecture, Java version, and CPU core count. Include other relevant test conditions when discussing the results. Do not report benchmark figures before actually running the tests.
 
 ## Program Output
-1. 
+The program output are in the `docs/` folder.
 
 ## Threat Model and Security Limitations
 
