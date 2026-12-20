@@ -113,7 +113,9 @@ The program output are in the `docs/` folder.
 **Protected assets:** file contents and the authenticity of the signing sender. **Threats addressed:** an attacker without the recipient's private key trying to read the file, ciphertext/header modification, and signature forgery using a different sender key.
 
 - Public keys are not certified through a PKI/CA. If the sender's public key is exchanged over an untrusted channel, the application cannot prevent a man-in-the-middle attack or key substitution. Verify public keys through a trusted channel.
-- PEM private keys are not encrypted with a passphrase. Their security depends on protecting the user's account and device.
+- Newly generated private keys are stored in the password-protected .sfskey format.
+- Legacy unencrypted PEM private keys are still supported for backward compatibility.
+- Unencrypted PEM files are less secure than .sfskey files.
 - The prototype does not provide network delivery, user authentication, key revocation, or secure key storage.
 - Metadata such as the file name and package size is not fully concealed; the file name is included in the package header.
 - This application is intended for academic demonstration and is not a substitute for an audited file-sharing system.
