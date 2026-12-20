@@ -39,14 +39,14 @@ public class SecurityAndBenchmarkTest {
         Path encryptedFile = tempDir.resolve("secret_doc.sfs");
         SecureFileService.encryptFile(sampleFile, encryptedFile, bob.getPublic(), alice.getPrivate(), null);
 
-        // Test 1: Normal Functionality
+        // Test 1: Normal functionality
         SecureFileService.DecryptResult res = SecureFileService.decryptFile(
                 encryptedFile, outDir, bob.getPrivate(), alice.getPublic(), null);
         boolean match = Arrays.equals(sampleData, Files.readAllBytes(res.outputFile));
         report.append("[PASS=").append(match && res.signatureValid)
               .append("] Normal Encrypt & Decrypt + Signature Valid\n");
 
-        // Test 2: Wrong Recipient Private Key
+        // Test 2: Wrong recipient private key
         try {
             SecureFileService.decryptFile(encryptedFile, outDir, eve.getPrivate(), alice.getPublic(), null);
             report.append("[FAIL] Wrong Key harusnya ditolak!\n");
@@ -55,7 +55,7 @@ public class SecurityAndBenchmarkTest {
                   .append(e.getClass().getSimpleName()).append(")\n");
         }
 
-        // Test 3: Ciphertext Tampering (ubah 1 bit terakhir)
+        // Test 3: Ciphertext tampering (ubah 1 bit terakhir)
         Path tamperedFile = tempDir.resolve("tampered.sfs");
         byte[] sfsBytes = Files.readAllBytes(encryptedFile);
         sfsBytes[sfsBytes.length - 1] ^= 0x01;
@@ -68,7 +68,7 @@ public class SecurityAndBenchmarkTest {
                   .append(e.getClass().getSimpleName()).append(")\n");
         }
 
-        // Test 4: Header/AAD Tampering (ubah 1 byte pada nama file di header)
+        // Test 4: Header/AAD tampering (ubah 1 byte pada nama file di header)
         Path tamperedHeader = tempDir.resolve("tampered_header.sfs");
         byte[] headerModBytes = Files.readAllBytes(encryptedFile);
         headerModBytes[8] ^= 0x01; // byte pertama nama file setelah MAGIC (4) + int len (4)
@@ -197,6 +197,4 @@ public class SecurityAndBenchmarkTest {
         System.out.println("Laporan tes disimpan ke: results/security_test_report.txt");
         System.out.println("Hasil benchmark disimpan ke: results/benchmark_results.csv");
     }
-
-
 }

@@ -56,7 +56,7 @@ public class KeyManager {
         Files.writeString(path, pem, StandardCharsets.UTF_8);
     }
 
-    // menyimpan kunci privat PKCS#8 di dalam amplop AES-GCM yang memiliki versi dan dienkripsi dengan kata sandi
+    // save PKCS#8 private key in AES-GCM envelope that has version and encrypt it with password
     public static void savePrivateKey(PrivateKey privateKey, Path path, char[] password) throws Exception {
         requirePassword(password);
         if (path.getParent() != null) {
@@ -116,8 +116,7 @@ public class KeyManager {
             return false;
         }
     }
-
-    // memuat kunci SFSK terenkripsi yang baru, atau kunci PKCS#8 PEM lama yang tidak dienkripsi
+    // load new encrypted SFSK key, or old PKCS#8 PEM that is not encrypted
     public static PrivateKey loadPrivateKey(Path path, char[] password) throws Exception {
         long fileSize = Files.size(path);
         if (fileSize <= 0 || fileSize > MAX_PRIVATE_KEY_FILE_SIZE) {

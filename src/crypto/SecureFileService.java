@@ -78,14 +78,14 @@ public class SecureFileService {
             Files.createDirectories(outputSfsFile.getParent());
         }
 
-        // hitung SHA-256 dan digital signature dari file asli
+        // count SHA-256 and digital signature from original file 
         byte[] fileHash = computeSha256(inputFile);
         Signature signer = Signature.getInstance("SHA256withRSA");
         signer.initSign(senderPrivateKey);
         signer.update(fileHash);
         byte[] signatureBytes = signer.sign();
 
-        // generate AES-256 session key dan 96-bit Random IV
+        // generate AES-256 session key and 96-bit Random IV
         KeyGenerator aesKeyGen = KeyGenerator.getInstance("AES");
         aesKeyGen.init(AES_KEY_SIZE, new SecureRandom());
         SecretKey aesKey = aesKeyGen.generateKey();
@@ -93,12 +93,12 @@ public class SecureFileService {
         byte[] iv = new byte[GCM_IV_LENGTH];
         new SecureRandom().nextBytes(iv);
 
-        // enkripsi AES Key menggunakan RSA-OAEP (public key penerima)
+        // encrypt AES Key using RSA-OAEP (public key penerima)
         Cipher rsaCipher = Cipher.getInstance("RSA/ECB/OAEPPadding");
         rsaCipher.init(Cipher.ENCRYPT_MODE, recipientPublicKey, OAEP_SPEC);
         byte[] encryptedAesKey = rsaCipher.doFinal(aesKey.getEncoded());
 
-        // susun Header & AAD (Authenticated Associated Data)
+        // Header & AAD (Authenticated Associated Data)
         ByteArrayOutputStream headerStream = new ByteArrayOutputStream();
         DataOutputStream headerOut = new DataOutputStream(headerStream);
         headerOut.write(MAGIC);
@@ -113,7 +113,7 @@ public class SecureFileService {
         headerOut.write(fileHash); // 32 bytes
         byte[] headerBytes = headerStream.toByteArray();
 
-        // enkripsi File dengan AES-256-GCM + AAD
+        // encrypt file with AES-256-GCM + AAD
         Cipher aesCipher = Cipher.getInstance("AES/GCM/NoPadding");
         aesCipher.init(Cipher.ENCRYPT_MODE, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
         aesCipher.updateAAD(headerBytes);
@@ -168,7 +168,7 @@ public class SecureFileService {
         Path outputRoot = outputDirectory.toAbsolutePath().normalize().toRealPath();
 
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(inputSfsFile)))) {
-            // baca dan validasi header
+            // read and validate header
             byte[] magic = new byte[4];
             in.readFully(magic);
             if (!Arrays.equals(magic, MAGIC)) {
@@ -207,7 +207,7 @@ public class SecureFileService {
             byte[] expectedHash = new byte[32];
             in.readFully(expectedHash);
 
-            // rekonstruksi AAD untuk verifikasi integritas header
+            // reconstruct AAD for header integrity verification
             ByteArrayOutputStream headerStream = new ByteArrayOutputStream();
             DataOutputStream headerOut = new DataOutputStream(headerStream);
             headerOut.write(magic);
@@ -226,7 +226,7 @@ public class SecureFileService {
                 throw new SecurityException("Panjang ciphertext pada paket .sfs tidak valid atau paket terpotong.");
             }
 
-            // dekripsi AES Session Key dengan RSA-OAEP (Private Key Penerima)
+            // decrypt AES session key with RSA-OAEP (private key penerima)
             Cipher rsaCipher = Cipher.getInstance("RSA/ECB/OAEPPadding");
             rsaCipher.init(Cipher.DECRYPT_MODE, recipientPrivateKey, OAEP_SPEC);
             byte[] aesKeyBytes = rsaCipher.doFinal(encryptedAesKey);
@@ -237,7 +237,7 @@ public class SecureFileService {
             SecretKey aesKey = new SecretKeySpec(aesKeyBytes, "AES");
             Arrays.fill(aesKeyBytes, (byte) 0);
 
-            // dekripsi ciphertext ke file sementara 
+            // decrypt ciphertext to temporary file
             Cipher aesCipher = Cipher.getInstance("AES/GCM/NoPadding");
             aesCipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
             aesCipher.updateAAD(headerBytes);
